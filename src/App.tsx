@@ -1,39 +1,35 @@
-import { useMemo, useState } from 'react'
-import { valveSeries } from './data/competitors'
-import { defaultFilters, type FilterState, type ValveSeries } from './data/types'
-import { ComparisonPanel } from './components/ComparisonPanel'
-import { FilterPanel } from './components/FilterPanel'
-import { ResultsTable } from './components/ResultsTable'
-import { ValveDetail } from './components/ValveDetail'
-import { filterSeries, toggleComparison } from './lib/selection'
+import { useMemo, useState } from 'react';
+import { CostBar } from './components/CostBar';
+import { DataTable } from './components/DataTable';
+import { CsvImport } from './components/CsvImport';
+import { modelRecords, orderRecords, type ModelRecord } from './data/sampleData';
+import { formatCurrency, orderVariance, quoteFromMargin, sumCostBuckets } from './domain/costing';
+import type { ImportedModel } from './domain/csv';
 
-export function App() {
-  const [filters, setFilters] = useState<FilterState>(defaultFilters)
-  const [comparedIds, setComparedIds] = useState<string[]>([])
-  const [detail, setDetail] = useState<ValveSeries | null>(null)
-  const results = useMemo(() => filterSeries(valveSeries, filters), [filters])
-  const compared = valveSeries.filter((item) => comparedIds.includes(item.id))
-  const updateFilter = <K extends keyof FilterState>(key: K, value: FilterState[K]) => setFilters((current) => ({ ...current, [key]: value }))
+type Mode = 'model' | 'order';
+const Status = ({ children }: { children: string }) => <span className={children === '已审核' || children === '已完成' ? 'status approved' : 'status active'}>{children}</span>;
 
-  return <div className="site-shell">
-    <header className="site-header">
-      <a className="wordmark" href="#top" aria-label="返回选型库顶部">船用低温阀门 <span>·</span> 竞争产品选型库</a>
-      <nav aria-label="站内导航"><a href="#library">选型库</a><a href="#standards">标准索引</a><a href="#method">数据说明</a></nav>
-      <button className="clear-button" onClick={() => setFilters(defaultFilters)}>清除筛选</button>
-    </header>
-    <main id="top">
-      <section className="notice" aria-label="使用提示">参数用于竞品初选，以项目数据表、船级社认可及单阀证书为准。</section>
-      <section className="workbench" id="library">
-        <FilterPanel filters={filters} items={valveSeries} onChange={updateFilter} onReset={() => setFilters(defaultFilters)} />
-        <div className="results-area">
-          <div className="section-heading"><div><p>竞争情报库</p><h1>{results.length} 个公开资料条目</h1></div><span>品牌与型号/系列均为必填字段</span></div>
-          <ResultsTable items={results} comparedIds={comparedIds} onCompare={(id) => setComparedIds((current) => toggleComparison(current, id))} onDetail={setDetail} />
-        </div>
-      </section>
-      <section className="info-section" id="standards"><h2>标准索引</h2><p>低温阀产品通常需结合 ISO 21011、BS 6364、GB/T 24925，以及阀型、耐火、逸散排放和船舶项目规则综合判断；具体适用标准以项目规格书为准。</p></section>
-      <section className="info-section" id="method"><h2>数据说明</h2><p>“公开产品名称”对应厂商公开页面的产品名称；“公开产品系列”表示厂商公开产品线，不能替代订货型号。所有数据均保留来源和核验日期。</p></section>
-    </main>
-    <ComparisonPanel items={compared} onRemove={(id) => setComparedIds((current) => current.filter((value) => value !== id))} />
-    {detail && <ValveDetail item={detail} onClose={() => setDetail(null)} />}
-  </div>
+export default function App() {
+  const [mode, setMode] = useState<Mode>('model');
+  const [selectedModel, setSelectedModel] = useState(modelRecords[0].id);
+  const [selectedOrder, setSelectedOrder] = useState(orderRecords[0].id);
+  const [query, setQuery] = useState('');
+  const [imported, setImported] = useState<ImportedModel[]>([]);
+  const models = useMemo(() => [...modelRecords, ...imported.map((record) => ({ ...record, valve: 'CSV 导入版本', updated: '本次导入', materialLines: modelRecords[0].materialLines, laborLines: modelRecords[0].laborLines, outsourceLines: modelRecords[0].outsourceLines, overheadLines: modelRecords[0].overheadLines } as ModelRecord))], [imported]);
+  const activeModel = models.find((record) => record.id === selectedModel) ?? models[0];
+  const activeOrder = orderRecords.find((record) => record.id === selectedOrder) ?? orderRecords[0];
+  const filteredModels = models.filter((record) => `${record.model} ${record.version}`.toLowerCase().includes(query.toLowerCase()));
+  const filteredOrders = orderRecords.filter((record) => `${record.id} ${record.customer} ${record.model}`.toLowerCase().includes(query.toLowerCase()));
+  return <div className="app-shell">
+    <header className="topbar"><div className="brand-mark">⚓</div><h1>船用低温阀门成本核算工作台</h1><div className="header-controls"><select aria-label="筛选字段"><option>产品型号</option><option>订单编号</option></select><label className="search"><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={mode === 'model' ? '请输入产品型号 / 版本' : '请输入订单号 / 客户'} />⌕</label><select aria-label="版本"><option>版本：全部</option></select><select aria-label="核算期间"><option>核算期间：2026-08</option></select><CsvImport onImport={(records) => { setImported(records as ImportedModel[]); setSelectedModel((records as ImportedModel[])[0]?.id ?? selectedModel); }} /></div></header>
+    <aside className="sidebar"><div className="mode-tabs"><button className={mode === 'model' ? 'selected' : ''} onClick={() => setMode('model')}>型号成本</button><button className={mode === 'order' ? 'selected' : ''} onClick={() => setMode('order')}>订单执行</button></div>{mode === 'model' ? <ModelSidebar records={filteredModels} selected={activeModel.id} onSelect={setSelectedModel} /> : <OrderSidebar records={filteredOrders} selected={activeOrder.id} onSelect={setSelectedOrder} />}</aside>
+    <main className="main-content">{mode === 'model' ? <ModelView model={activeModel} /> : <OrderView order={activeOrder} />}</main>
+  </div>;
 }
+
+function ModelSidebar({ records, selected, onSelect }: { records: ModelRecord[]; selected: string; onSelect: (id: string) => void }) { const groups = records.reduce<Record<string, ModelRecord[]>>((all, item) => { (all[item.model] ??= []).push(item); return all; }, {}); return <><h2>产品与版本</h2><div className="side-search">⌕ 搜索产品型号 / 版本 <span>⚱</span></div><nav>{Object.entries(groups).map(([model, items]) => <div className="model-group" key={model}><div className="model-label">⌄　▣　{model}</div>{items.map((item) => <button key={item.id} className={`record ${selected === item.id ? 'current' : ''}`} onClick={() => onSelect(item.id)}><span>⌄　 {item.version}</span><Status>{item.status}</Status></button>)}</div>)}</nav><p className="side-foot">共 {records.length} 个成本版本</p></>; }
+function OrderSidebar({ records, selected, onSelect }: { records: typeof orderRecords; selected: string; onSelect: (id: string) => void }) { return <><h2>生产订单</h2><div className="side-search">⌕ 搜索订单号 / 客户 <span>⚱</span></div><nav>{records.map((item) => <button key={item.id} className={`record order-record ${selected === item.id ? 'current' : ''}`} onClick={() => onSelect(item.id)}><strong>{item.id}</strong><small>{item.customer}</small><span>{item.model} · {item.quantity} 台</span><Status>{item.status}</Status></button>)}</nav><p className="side-foot">共 {records.length} 个订单</p></>; }
+function Kpi({ label, value, share, emphasis }: { label: string; value: number; share?: string; emphasis?: boolean }) { return <div className={`kpi ${emphasis ? 'quote' : ''}`}><span>{label}（RMB）</span><strong>{formatCurrency(value)}</strong>{share && <small>占比　{share}</small>}</div>; }
+function ModelView({ model }: { model: ModelRecord }) { const buckets = { material: model.material, labor: model.labor, outsource: model.outsource, overhead: model.overhead }; const total = sumCostBuckets(buckets); const quote = quoteFromMargin(total, model.margin) ?? 0; return <><section className="title-row"><div><h2>{model.model} <span>·</span> {model.version}</h2><p>{model.valve}</p></div><div className="metadata">核算期间：2026-08　 币种：RMB　 汇率：1.0000　 版本状态：<Status>{model.status}</Status>　 支持订单继承与变更　 最后更新：{model.updated}</div></section><section className="kpi-grid"><Kpi label="材料成本" value={model.material} share={`${(model.material / total * 100).toFixed(2)}%`} /><Kpi label="直接人工" value={model.labor} share={`${(model.labor / total * 100).toFixed(2)}%`} /><Kpi label="外协与质量" value={model.outsource} share={`${(model.outsource / total * 100).toFixed(2)}%`} /><Kpi label="制造费用" value={model.overhead} share={`${(model.overhead / total * 100).toFixed(2)}%`} /><Kpi label="建议报价" value={quote} emphasis /></section><CostBar buckets={buckets} /><QuotePanel cost={total} margin={model.margin} /><section className="detail-grid"><DataTable title="BOM材料明细" lines={model.materialLines} kind="material" /><DataTable title="工艺与人工" lines={model.laborLines} kind="labor" /><DataTable title="外协与质量" lines={model.outsourceLines} kind="outsource" /><DataTable title="制造费用分摊" lines={model.overheadLines} kind="overhead" /></section></>; }
+function QuotePanel({ cost, margin }: { cost: number; margin: number }) { const [currency, setCurrency] = useState<'RMB'|'USD'>('RMB'); const [rate, setRate] = useState(7.25); const [buffer, setBuffer] = useState(0.02); const [exportCost, setExportCost] = useState(380); const rmb = quoteFromMargin(cost, margin) ?? 0; const usd = ((cost + exportCost) / (rate * (1 - buffer))) / (1 - margin); return <section className="quote-panel"><div><h3>报价方案</h3><button className={currency==='RMB'?'selected':''} onClick={()=>setCurrency('RMB')}>人民币报价</button><button className={currency==='USD'?'selected':''} onClick={()=>setCurrency('USD')}>美元报价</button></div>{currency==='RMB'?<strong>RMB 建议报价：¥ {formatCurrency(rmb)}</strong>:<div className="usd-quote"><label>报价汇率<input aria-label="报价汇率" type="number" step="0.01" value={rate} onChange={e=>setRate(Number(e.target.value))}/></label><label>汇率缓冲<input type="number" step="0.01" value={buffer} onChange={e=>setBuffer(Number(e.target.value))}/></label><label>出口附加成本（RMB）<input type="number" value={exportCost} onChange={e=>setExportCost(Number(e.target.value))}/></label><strong>USD 建议报价：$ {formatCurrency(usd)}</strong><small>贸易条款：FOB｜成本底稿：RMB 完全成本｜历史汇率须随报价版本冻结</small></div>}</section>; }
+function OrderView({ order }: { order: typeof orderRecords[number] }) { const variance = orderVariance(order.standard, order.actual); const gross = order.revenue - order.actual; return <><section className="title-row"><div><h2>订单执行成本 <span>·</span> {order.id}</h2><p>{order.customer}　 {order.model}　 {order.quantity} 台　交付：{order.delivery}</p></div><div className="metadata">初始版本：{order.initialVersion}　 当前版本：{order.currentVersion}　 订单状态：<Status>{order.status}</Status></div></section><section className="kpi-grid order-kpis"><Kpi label="当前标准总成本" value={order.standard} /><Kpi label="实际总成本" value={order.actual} /><Kpi label="成本差异" value={variance.amount} share={`${(variance.rate * 100).toFixed(2)}%`} /><Kpi label="销售收入" value={order.revenue} /><Kpi label="订单毛利" value={gross} share={`${(gross / order.revenue * 100).toFixed(2)}%`} emphasis /></section><section className="order-layout"><section className="data-panel actual-panel"><h3>订单实际成本明细</h3><div className="table-wrap"><table><thead><tr><th>类别</th><th>项目</th><th>标准金额（RMB）</th><th>实际金额（RMB）</th><th>差异（RMB）</th><th>差异原因</th></tr></thead><tbody>{order.actualLines.map((line) => <tr key={line.item}><td>{line.category}</td><td>{line.item}</td><td>{formatCurrency(line.standard)}</td><td>{formatCurrency(line.actual)}</td><td className={line.actual > line.standard ? 'negative' : 'positive'}>{formatCurrency(line.actual - line.standard)}</td><td>{line.reason}</td></tr>)}</tbody><tfoot><tr><td colSpan={2}>合计</td><td>{formatCurrency(order.standard)}</td><td>{formatCurrency(order.actual)}</td><td>{formatCurrency(variance.amount)}</td><td>-</td></tr></tfoot></table></div></section><section className="timeline"><h3>版本变更记录</h3>{order.changes.length ? order.changes.map((change) => <article key={change.date}><time>{change.date}</time><strong>{change.from} → {change.to}</strong><p>{change.reason}</p><small>标准成本影响：+{formatCurrency(change.impact)}　操作人：{change.operator}</small></article>) : <p className="empty">该订单未发生版本切换，按初始锁定版本执行。</p>}<div className="audit-note">初始版本永久保留，当前版本用于现行标准成本；所有实际成本均可追溯至订单明细。</div></section></section></>; }
